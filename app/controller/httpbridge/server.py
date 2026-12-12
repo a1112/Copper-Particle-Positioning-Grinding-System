@@ -36,11 +36,10 @@ class HttpControllerServer:
         except Exception as exc:
             log.exception("Control handler failure for action=%s: %s", action, exc)
             return {"ok": False, "error": str(exc)}
-        response.setdefault("ok", True)
         log.info(
             "Controller HTTP server responded action=%s ok=%s message=%s",
             action,
-            response.get("ok", True),
+            response.get("ok"),
             response.get("message", ""),
         )
         return response

@@ -69,12 +69,11 @@ class HttpControllerService:
                 continue
             if response:
                 mapped = dict(response)
-                mapped.setdefault("ok", True)
                 log.info(
                     "Control handler response handler=%s action=%s ok=%s message=%s",
                     handler_name,
                     action,
-                    mapped.get("ok", True),
+                    mapped.get("ok"),
                     mapped.get("message", ""),
                 )
                 return mapped

@@ -74,15 +74,7 @@ QtObject {
     post('/vision/calibrations/' + encodeURIComponent(name) + '/rename', { name: newName }, onOk, onErr)
   }
   // Test images
-  function listTestImages(onOk, onErr){ get('/test/images', onOk, onErr) }
-  function loadTestImage(name, onOk, onErr){ post('/test/load_image?name=' + encodeURIComponent(name), {}, onOk, onErr) }
-  function loadDefaultImage(onOk, onErr){ post('/test/load_default', {}, onOk, onErr) }
-
-  // Test groups
-  function listGroups(onOk, onErr){ get('/test/group/list', onOk, onErr) }
-  function listGroupImages(serial, onOk, onErr){ get('/test/group/' + encodeURIComponent(serial) + '/images', onOk, onErr) }
-  function createGroup(serial, note, onOk, onErr){ post('/test/group/create', { serial: serial, note: note }, onOk, onErr) }
-  function addImageToGroup(serial, name, onOk, onErr){ post('/test/group/' + encodeURIComponent(serial) + '/add_image?name=' + encodeURIComponent(name), {}, onOk, onErr) }
+  function listTestImages(onOk, onErr){ getQuiet('/test/images', onOk, onErr) }
 
   function visionListCameras(onOk, onErr){ get('/vision/cameras', onOk, onErr) }
   function task1Defaults(onOk, onErr){ get('/test/task1/defaults', onOk, onErr) }

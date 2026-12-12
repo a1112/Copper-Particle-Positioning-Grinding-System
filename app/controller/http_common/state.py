@@ -4,11 +4,13 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from threading import RLock
+from typing import Any, Dict, List, Optional
 
 from .program import DEFAULT_ALG_RESULT_PATH, load_program_lines_from_alg
 
 LOG = logging.getLogger("controller.http.state")
+SIM_ESTOP_RELEASE_ACTION = "sim.estop.release"
 
 
 def _default_program_lines() -> List[str]:
@@ -40,21 +42,29 @@ class ControllerState:
     run_mode: str = "HTTP"
     spindle_rpm: float = 1200.0
     torque_bias: float = 0.3
-    command_log: List[Dict[str, str]] = field(default_factory=list)
+    command_log: List[Dict[str, Any]] = field(default_factory=list)
     program_lines: List[str] = field(default_factory=_default_program_lines)
     program_current: int = -1
     program_running: bool = False
     _program_dirty: bool = True
+    _lock: RLock = field(default_factory=RLock, init=False, repr=False, compare=False)
 
     def register_command(self, action: str, ok: bool, message: str) -> None:
-        self.command_log.append(
-            {
-                "ts": time.time(),
-                "level": "INFO" if ok else "WARN",
-                "name": "controller",
-                "msg": f"control action={action} message={message}",
-            }
-        )
+        with self._lock:
+            self.command_log.append(
+                {
+                    "ts": time.time(),
+                    "level": "INFO" if ok else "WARN",
+                    "name": "controller",
+                    "msg": f"control action={action} message={message}",
+                }
+            )
+
+    def take_command_logs(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            entries = list(self.command_log)
+            self.command_log.clear()
+            return entries
 
     def refresh_program_from_alg(self, path: Optional[Path] = None) -> bool:
         program_path = Path(path) if path is not None else DEFAULT_ALG_RESULT_PATH
@@ -94,14 +104,83 @@ class ControllerState:
         self._program_dirty = True
 
     def program_snapshot(self) -> Optional[Dict[str, object]]:
-        if not self._program_dirty:
-            return None
-        self._program_dirty = False
-        state_label = "RUNNING" if self.program_running else "IDLE"
+        with self._lock:
+            if not self._program_dirty:
+                return None
+            self._program_dirty = False
+            state_label = "RUNNING" if self.program_running else "IDLE"
+            return {
+                "program": list(self.program_lines),
+                "program_state": {"state": state_label, "current": self.program_current},
+            }
+
+
+@dataclass
+class SimulatedControllerState(ControllerState):
+    """Program playback and interlock state for the database-free simulator."""
+
+    _estop_input_active: bool = field(default=False, init=False)
+    _estop_latched: bool = field(default=False, init=False)
+    _motion_ticks: int = field(default=0, init=False)
+
+    def _control_status(self) -> Dict[str, object]:
+        state = "RUNNING" if self.program_running else "IDLE"
         return {
-            "program": list(self.program_lines),
-            "program_state": {"state": state_label, "current": self.program_current},
+            "source": "http_sim",
+            "state": "ESTOP" if self._estop_latched else state,
+            "estop_input_active": self._estop_input_active,
+            "estop_latched": self._estop_latched,
         }
 
+    def status_snapshot(self) -> tuple[Dict[str, object], int]:
+        with self._lock:
+            return self._control_status(), self._motion_ticks
 
-__all__ = ["ControllerState"]
+    def advance_program(self) -> None:
+        with self._lock:
+            if self.program_running:
+                super().advance_program()
+                self._motion_ticks += 1
+
+    def execute_control(self, action: str) -> Dict[str, object]:
+        with self._lock:
+            code, message = self._apply_control(action)
+            ok = code == "applied"
+            self.register_command(action, ok, message)
+            return {
+                "ok": ok,
+                "message": message,
+                "details": {"code": code, **self._control_status()},
+            }
+
+    def _apply_control(self, action: str) -> tuple[str, str]:
+        if action == "estop":
+            self._estop_input_active = True
+            self._estop_latched = True
+            self.stop_program()
+            return "applied", "Simulated emergency stop latched"
+        if action == SIM_ESTOP_RELEASE_ACTION:
+            self._estop_input_active = False
+            return "applied", "Simulated emergency stop input released"
+        if action in {"stop", "run.stop"}:
+            self.stop_program()
+            return "applied", "Program playback stopped"
+        if action == "reset":
+            if self._estop_input_active:
+                return (
+                    "estop_input_active",
+                    "Release the simulated emergency stop input before reset",
+                )
+            self._estop_latched = False
+            self.stop_program()
+            return "applied", "Simulated reset completed"
+        if self._estop_latched:
+            return "estop_latched", "Reset is required after an emergency stop"
+        if action in {"start", "run.start"}:
+            if self.start_program():
+                return "applied", "Program playback started"
+            return "program_unavailable", "Program not available"
+        return "unsupported_action", f"Unsupported simulated action: {action}"
+
+
+__all__ = ["ControllerState", "SimulatedControllerState"]

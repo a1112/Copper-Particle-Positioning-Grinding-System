@@ -2,10 +2,10 @@
 
 本文件整理了 FastAPI 服务当前开放的主要 HTTP / WebSocket 接口，方便 UI、主控程序以及运维脚本复用。除特别说明外，默认基础地址为：
 
-- REST：`http://<host>:<port>/api`
+- REST：`http://<host>:<port>`
 - WebSocket：`ws://<host>:<port>/ws`
 
-除 `/status/test_payload` 与 `/cutting/test_payload` 等测试端点外，其余接口均在内网环境免认证使用；如需部署到生产，请在网关层追加鉴权策略。
+既有桌面和控制接口沿用当前内网部署边界。磨削只读监看 v1 使用单独的实例级 Bearer 授权，见第 11 节。
 
 > **延伸阅读**  
 > - 模拟数据注入流程见 [docs/api_test_payload.md](api_test_payload.md)  
@@ -17,10 +17,10 @@
 
 | 方法 | 路径 | 说明 |
 | ---- | ---- | ---- |
+| `GET` | `/` | 返回 Swagger UI 与 OpenAPI 的路径 |
 | `GET` | `/status` | 返回 `StatusModel`（设备状态、位置、主轴、灯态等）|
-| `GET` | `/status/health` | 健康检查，返回 `{ "status": "ok" }` |
-| `GET` | `/status/delay` | 调试用的固定延时接口，默认延迟 `0` 秒 |
-| `GET` | `/status/` | 根路径，返回示例状态 |
+| `GET` | `/health` | 健康检查，返回 `{ "status": "ok" }` |
+| `GET` | `/delay` | 调试用的固定延时接口 |
 | `POST`/`GET`/`DELETE` | `/status/test_payload` | 写入 / 查询 / 清空状态覆盖，用于模拟（详见测试文档）|
 
 **示例响应**
@@ -82,24 +82,26 @@
 
 | 方法 | 路径 | 请求体 | 说明 |
 | ---- | ---- | ------ | ---- |
-| `POST` | `/control/estop` | `{}` | 触发急停 |
-| `POST` | `/control/reset` | `{}` | 复位报警 |
-| `POST` | `/control/stop` | `{}` | 停止当前流程 |
+| `POST` | `/control` | `{"action": "estop", "params": {}}` | 触发急停 |
+| `POST` | `/control` | `{"action": "reset", "params": {}}` | 请求复位 |
+| `POST` | `/control` | `{"action": "stop", "params": {}}` | 停止当前流程 |
 
-成功时统一返回 `{ "ok": true, "message": "...", "details": { ... } }`。如下层执行失败，将返回 `HTTP 500`，并携带 `ok: false` 以及详细原因。
+成功回执包含 `ok: true` 及其来源。HTTP 控制器提交队列后返回 `details.code=queued` 和 `details.task_id`，设备执行终态需用同一 ID 核对。控制指令被拒时返回 `HTTP 500` 和 `ok: false`。参见 [HTTP 网桥回执与联锁](http_bridge.md)。
 
 ---
 
 ## 5. 运动控制
 
-| 方法 | 路径 | 请求体 | 说明 |
-| ---- | ---- | ------ | ---- |
-| `POST` | `/motion/set_speed` | `{ "v_fast": float, "v_work": float }` | 设置快移/工进速度 |
-| `POST` | `/motion/jog` | `{ "axis": "x|y|z|theta", "direction": int, "speed": float }` | 点动指定轴，`direction` 取 `±1` |
-| `POST` | `/motion/home` | `{}` | 执行回零 |
-| `POST` | `/motion/set_work_origin` | `{}` | 设置工件原点 |
+运动命令通过 `POST /control` 传送。
 
-所有运动接口成功时返回 `{ "ok": true }`。
+| `action` | `params` | 说明 |
+| --- | --- | --- |
+| `motion.set_speed` | `{ "v_fast": float, "v_work": float }` | 设置快移/工进速度 |
+| `motion.jog` | `{ "axis": string, "direction": int, "speed": float }` | 点动指定轴，`direction` 取 `±1` |
+| `motion.home` | `{}` | 请求回零 |
+| `motion.set_work_origin` | `{}` | 请求设置工件原点 |
+
+无数据库 HTTP 仿真对回零和工件原点指令返回 `unsupported_action`。实机执行结果以目标工位回读为准。
 
 ---
 
@@ -180,6 +182,9 @@ Content-Type: application/json
 | 方法 | 路径 | 说明 |
 | ---- | ---- | ---- |
 | `GET` | `/image.png` | 返回当前相机帧（PNG），若无相机则给出灰度占位图 |
+| `GET` | `/image/test` | 按 `type` 和 `variant` 读取当前采集目录图像 |
+| `GET` | `/test/images` | 返回随项目提供的测试图像文件名 `{"files": [...]}` |
+| `GET` | `/test/images/{filename}` | 按目录中的准确文件名读取单张样本，用于显式选择后的只读预览 |
 | `GET` | `/path/elevation` | 返回模拟路径高度曲线 `{ base, points[], cuts[] }` |
 | `POST` | `/path/plan` | 根据参数生成测试高度图与刀路，并将 G-code 推送到 `/ws/code` |
 
@@ -200,10 +205,10 @@ Content-Type: application/json
 | 路径 | 载荷格式 | 说明 |
 | ---- | -------- | ---- |
 | `/ws/status` | 周期 JSON 快照 | 来自 `BusinessService.fetch_status()`，用于 UI 实时刷新 |
-| `/ws/logs` | `{ "type": "history"|"append", ... }` | 先推送完整历史，再推送增量；无日志时发送心跳 |
+| `/ws/logs` | `history` 或 `append` | 连接时先推送历史快照，再逐条推送新增日志。缓冲清空或已跟踪的日志滚出缓冲时，发送新的历史快照 |
 | `/ws/code` | `{ "type": "program" | "state", ... }` | 推送 G-code 程序及执行状态，`/path/plan` 会写入 |
 
-所有通道默认 0.5 s 心跳间隔，无需额外认证。
+HTTP 网桥通过 `POST /bridge/logs` 写入日志，客户端通过 `/ws/logs` 接收。
 
 ---
 
@@ -211,18 +216,18 @@ Content-Type: application/json
 
 ```powershell
 # 健康检查
-curl http://127.0.0.1:16310/api/status/health
+curl http://127.0.0.1:16310/health
 
 # 查看当前状态覆盖
-curl http://127.0.0.1:16310/api/status/test_payload
+curl http://127.0.0.1:16310/status/test_payload
 
 # 注入状态（merge=false 表示覆盖）
-curl -X POST "http://127.0.0.1:16310/api/status/test_payload?merge=false" ^
+curl -X POST "http://127.0.0.1:16310/status/test_payload?merge=false" ^
      -H "Content-Type: application/json" ^
      -d '{"state":"RUNNING","spindle_rpm":2200}'
 
 # 获取切削数据
-curl http://127.0.0.1:16310/api/cutting
+curl http://127.0.0.1:16310/cutting
 ```
 
 如需实时观察 WebSocket，可使用 `websocat`、`wscat` 或浏览器控制台：
@@ -235,7 +240,72 @@ websocat ws://127.0.0.1:16310/ws/status
 
 ## 10. 版本与兼容提示
 
-- API 暂未启用权限控制，生产部署请在反向代理或 Service Mesh 层添加认证。
+- 旧桌面和控制客户端继续使用原路由。对外监看程序使用第 11 节的版本化接口。
 - 状态/切削字段同时兼容驼峰与下划线命名，详见 [UI 数据契约](ui_data_contracts.md)。
 - 若新增字段，请同步更新 `docs/ui_data_contracts.md`、`StatusDatas.qml`、`DeviceInfoData.qml` 以及相关业务逻辑。
 - 如通过缓存代理访问，请注意 `/status/test_payload` 等端点为短期写操作，需依赖 WebSocket 才能实时看到更新。
+
+## 11. 磨削只读监看 v1
+
+监看程序可独立于 Qt 窗口启动，从现有 FastAPI 进程读取 HTTP 网桥状态和已归档检测结果。设备动作继续由既有控制链路处理。
+
+| 方法与路径 | 返回 | OpenAPI 操作 |
+| --- | --- | --- |
+| `GET /api/interop/v1/grinding/status` | 机台状态、轴坐标、主轴转速与扭矩及遥测新鲜度 | `readGrindingStatusV1` |
+| `GET /api/interop/v1/grinding/results/{record_id}` | 指定记录的粒子数量、面积和最大高度 | `readGrindingResultV1` |
+
+运行时 `GET /openapi.json` 的 `grinding-monitor-v1` 标签声明上述操作、字段和 `GrindingMonitorToken` 安全方案。调用方使用 `Authorization: Bearer <token>`。启用监看时将 API 绑定到回环 IP，并为该实例设置 URL 安全令牌。令牌采用 43 至 128 个字母、数字、下划线或连字符，下面的命令用 32 个随机字节生成。该令牌授予本实例的监看状态及记录归档读取，两个 GET 的响应标记为 `Cache-Control: no-store`。
+
+```sh
+export COPPER_APP_HOST=127.0.0.1
+export COPPER_DATA_MODE=http
+export COPPER_MONITOR_READ_TOKEN="$(python -c 'from secrets import token_urlsafe; print(token_urlsafe(32))')"
+```
+
+API 需在收到上述环境变量后通过正常入口 `python -m app.server.run_api` 启动。在同一台机器向自己的程序安全传入同一令牌，并指定已有结果归档的记录 ID。下列命令以记录 42 为例。离线复验会将 `TestData/1/alg_result.json` 复制到临时的记录 42 目录。
+
+```sh
+python scripts/grinding_monitor.py --base-url http://127.0.0.1:16310 --record-id 42
+python scripts/grinding_monitor.py --base-url http://127.0.0.1:16310 --record-id 42 --watch 1
+curl --fail-with-body -H "Authorization: Bearer $COPPER_MONITOR_READ_TOKEN" \
+  http://127.0.0.1:16310/api/interop/v1/grinding/results/42
+```
+
+状态响应沿用 HTTP 接收端的单调时钟判断。在连接断开且到达 `COPPER_HTTP_STATUS_TIMEOUT` 后，轮询仍返回 HTTP 200，客户端按 `telemetry_status=stale` 显示过期。
+
+| `telemetry_status` | 界面含义 |
+| --- | --- |
+| `unavailable` | 尚未收到有效状态，`state=UNKNOWN`，年龄和主轴读数为 `null` |
+| `fresh` | 最近一帧在时限内，`telemetry_age_seconds` 为接收后的秒数 |
+| `stale` | `state=OFFLINE`，`position={}`，主轴读数和告警状态为 `null` |
+
+结果来自 `record/{record_id}/alg_result.json`，对应工作台原有检测统计。显式记录只匹配该记录目录。归档可在遥测过期时独立读取，缺失的个别统计字段为 `null`。例如历史样本的响应为
+
+```json
+{
+  "record_id": 42,
+  "source": "record_archive",
+  "particle_count": 34,
+  "particle_area_mm2": 5228.607127321223,
+  "max_particle_height_mm": 19.72883415222168
+}
+```
+
+| HTTP | 错误码 | 含义 |
+| --- | --- | --- |
+| 401 | `monitor_unauthorized` | 缺少或无法验证 Bearer 令牌，响应包含 `WWW-Authenticate: Bearer` |
+| 403 | `monitor_loopback_required` | 客户端地址超出回环边界 |
+| 404 | `grinding_result_unavailable` | 指定记录缺少可读的检测结果归档 |
+| 422 | FastAPI 的 `detail` 校验列表 | 记录 ID 超出正有符号 64 位整数范围或格式无效 |
+| 503 | `monitor_disabled` | 当前监听配置或令牌配置未启用监看 |
+| 503 | `monitor_source_unavailable` | 状态接口未使用 HTTP 网桥数据源 |
+
+### 原 HMI 生命周期复验
+
+```sh
+python -m pytest -s tests/test_grinding_monitor.py -k after_original_hmi_closes --basetemp "$(mktemp -d)"
+```
+
+用例启动正常 FastAPI 入口和 `app.controller.http_sim --disable-db`。原 Qt 主窗使用 `app.ui.main --ui-only` 的加载流程与 offscreen 平台。应用数据、SQLite、Qt 设置及通过 `COPPER_CALIBRATION_DIR` 指定的标定目录均位于临时目录。控制转发地址与模拟器的控制监听隔离，验收核对控制请求及入队数量均为零。
+
+主窗先显示 `IDLE` 和记录 42 的检测统计。Qt 报告最后一个窗口关闭并退出后，标准库客户端连接同一 API 进程与记录，继续验证断流过期和重连。测试打印实际命令和进程 ID，临时目录内的 `original-hmi.log`、`original-hmi.png` 和 `consumer.jsonl` 分别记录窗口事件、界面读数和独立回执。完整接口回归可运行 `python -m pytest -s tests/test_grinding_monitor.py`。

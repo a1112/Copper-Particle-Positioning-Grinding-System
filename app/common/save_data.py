@@ -141,19 +141,26 @@ def copy_alg_result(target_folder: Path) -> tuple[Optional[Path], Optional[dict]
     return destination, data
 
 
-def load_alg_result(record_id: Optional[int] = None) -> tuple[Optional[Path], Optional[dict]]:
-    """Load alg_result.json for the given record (fallback to current/default)."""
+def load_alg_result(
+    record_id: Optional[int] = None, *, record_only: bool = False
+) -> tuple[Optional[Path], Optional[dict]]:
+    """Read a saved result, with optional current/default fallback for legacy callers."""
     candidates: List[Path] = []
     if record_id is not None and record_id > 0:
-        candidates.append(ensure_records_root() / str(record_id) / "alg_result.json")
-    candidates.append(_current_dir / "alg_result.json")
-    candidates.append(_alg_result_source)
+        records_root = _records_root if record_only else ensure_records_root()
+        candidates.append(records_root / str(record_id) / "alg_result.json")
+    if not record_only:
+        candidates.extend((_current_dir / "alg_result.json", _alg_result_source))
 
     for path in candidates:
         try:
-            if path.exists():
-                with path.open("r", encoding="utf-8") as fh:
-                    data = json.load(fh)
+            if not path.is_file():
+                continue
+            if record_only and path.resolve() != _records_root.resolve() / str(record_id) / path.name:
+                continue
+            with path.open("r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if not record_only or isinstance(data, dict):
                 return path, data
         except Exception as exc:  # pragma: no cover - defensive logging
             LOG.warning("Failed to load alg_result from %s: %s", path, exc)

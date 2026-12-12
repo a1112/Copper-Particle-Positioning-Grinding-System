@@ -1,6 +1,4 @@
-将用于演示/联调的测试图片放在此目录（支持 .png/.jpg/.tif）。
+此目录用于演示和联调样本，支持 PNG、JPEG 和 TIFF。
 
-示例：
-- 可将 docs/铜粒子项目/算法/A001粒子打磨/ImageSimMx/1_IMG_Texture_8Bit.png 复制到此目录，
-  通过 API /test/load_default 加载并在 UI 中显示。
+从主菜单打开“测试图像”，在列表中明确选中一张图片，再点击“预览所选”。列表使用 `GET /test/images`，对话框按所选文件名读取并显示样本。
 

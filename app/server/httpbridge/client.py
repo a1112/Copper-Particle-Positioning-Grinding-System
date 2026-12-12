@@ -30,7 +30,9 @@ class HttpControlClient:
             log.info("HTTP control client configured for %s", self._endpoint)
             return session
 
-    def _sync_request(self, method: str, *, json_payload: Any = None, params: Optional[Mapping[str, Any]] = None) -> Mapping[str, Any]:
+    def _sync_request(
+        self, method: str, *, json_payload: Any = None, params: Optional[Mapping[str, Any]] = None
+    ) -> Any:
         session = self._ensure_session()
         try:
             response = session.request(
@@ -49,16 +51,11 @@ class HttpControlClient:
         except requests.RequestException as exc:
             log.error("HTTP %s %s transport error: %s", method.upper(), self._endpoint, exc)
             raise
-        payload = response.json()
-        if isinstance(payload, Mapping):
-            return dict(payload)
-        return {"ok": bool(payload), "raw": payload}
+        return response.json()
 
-    async def handle_control(self, action: str, params: Mapping[str, Any]) -> Mapping[str, Any]:
+    async def handle_control(self, action: str, params: Mapping[str, Any]) -> Any:
         payload = {"action": action, "params": dict(params or {})}
-        data = await asyncio.to_thread(self._sync_request, "post", json_payload=payload)
-        data.setdefault("ok", True)
-        return data
+        return await asyncio.to_thread(self._sync_request, "post", json_payload=payload)
 
     async def ping(self) -> bool:
         try:
@@ -66,7 +63,7 @@ class HttpControlClient:
         except Exception as exc:
             log.debug("HTTP control ping failed: %s", exc)
             return False
-        return bool(data.get("ok", True))
+        return isinstance(data, Mapping) and data.get("ok") is True
 
     async def close(self) -> None:
         with self._lock:

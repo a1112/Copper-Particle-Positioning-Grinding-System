@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping
 
 from app.server.models import (
     ControlCommand,
@@ -32,10 +32,17 @@ class HttpBusinessService(BusinessService):
             response = await self._client.handle_control(command.action, command.params)
         except Exception as exc:
             return ControlResult.failure(f"HTTP control failed: {exc}", {"error": str(exc)})
-        ok = bool(response.get("ok", True))
-        message = str(response.get("message", "")) if isinstance(response, dict) else ""
-        details = response.get("details", {}) if isinstance(response, dict) else {"raw": response}
-        return ControlResult.success(message, details) if ok else ControlResult.failure(message or "Control command rejected", details)
+        if not isinstance(response, Mapping) or type(response.get("ok")) is not bool:
+            return ControlResult.failure(
+                "Controller returned an invalid control receipt", {"code": "invalid_control_receipt"}
+            )
+        message = str(response.get("message") or "")
+        details = response.get("details")
+        if not isinstance(details, Mapping):
+            details = {}
+        if response["ok"]:
+            return ControlResult.success(message, details)
+        return ControlResult.failure(message or "Control command rejected", details)
 
     async def fetch_cutting(self) -> CuttingSnapshot:
         payload = await asyncio.to_thread(self._store.get_cutting)

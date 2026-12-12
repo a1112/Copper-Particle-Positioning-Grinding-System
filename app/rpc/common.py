@@ -19,12 +19,14 @@ def normalize_endpoint(endpoint: str) -> str:
 
 
 def serialize_json(payload: Any) -> bytes:
-    """Serialize arbitrary JSON-compatible data for gRPC transport."""
+    """Serialize JSON for gRPC, wrapping an unconvertible top-level object in a value field."""
 
     def _default(obj: Any) -> Any:
         try:
             return dict(obj)  # type: ignore[arg-type]
         except Exception:
+            if obj is payload:
+                return {"value": repr(obj)}
             return repr(obj)
 
     try:

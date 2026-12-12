@@ -5,20 +5,17 @@ import math
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from .state import ControllerState
+from .state import ControllerState, SimulatedControllerState
 
-try:
+if TYPE_CHECKING:
     from app.db.models.MzPoliShineDB import CuttingStatusTable, StatusTable
-except Exception:  # pragma: no cover - optional dependency path
-    StatusTable = None  # type: ignore[assignment]
-    CuttingStatusTable = None
 
 LOG = logging.getLogger("controller.http.status")
 
@@ -37,6 +34,10 @@ class SimulatedStatusSource(StatusSourceProtocol):
     """Generate synthetic status snapshots."""
 
     def build(self, state: ControllerState, timestamp: float, cycle: float) -> Dict[str, Any]:
+        control_status = None
+        if isinstance(state, SimulatedControllerState):
+            control_status, cycle = state.status_snapshot()
+
         spindle = state.spindle_rpm + 40.0 * math.sin(cycle * 0.3)
         torque = state.torque_bias + 0.1 * abs(math.sin(cycle * 0.5))
         x = 120.0 + 2.0 * math.sin(cycle * 0.2)
@@ -44,8 +45,9 @@ class SimulatedStatusSource(StatusSourceProtocol):
         z = -0.4 + 0.05 * math.cos(cycle * 0.11)
         theta = math.degrees(math.sin(cycle * 0.07)) * 0.5
 
-        return {
+        payload = {
             "label": state.label,
+            "source": "http_sim_fallback",
             "ts": timestamp,
             "state": "RUNNING" if state.program_running else "IDLE",
             "run_mode": state.run_mode,
@@ -60,6 +62,19 @@ class SimulatedStatusSource(StatusSourceProtocol):
                 "motion": "RUNNING",
             },
         }
+        if control_status is not None:
+            latched = control_status["estop_latched"]
+            running = control_status["state"] == "RUNNING"
+            payload.update(control_status, alarm_active=latched)
+            if not running:
+                payload.update(spindle_rpm=0.0, spindle_torque=0.0)
+            payload["statusLights"].update(
+                device="FAULT" if latched else control_status["state"],
+                motion="FAULT" if latched else ("RUNNING" if running else "READY"),
+                spindle="FAULT" if latched else ("RUNNING" if running else "READY"),
+                interlock=not latched,
+            )
+        return payload
 
 
 class DbStatusSource(StatusSourceProtocol):
@@ -82,8 +97,10 @@ class DbStatusSource(StatusSourceProtocol):
     }
 
     def __init__(self, db_url: str, *, engine: Optional[Engine] = None) -> None:
-        if StatusTable is None:
-            raise RuntimeError("StatusTable model unavailable; ensure database models are generated")
+        from app.db.models.MzPoliShineDB import CuttingStatusTable, StatusTable
+
+        self._status_table = StatusTable
+        self._cutting_table = CuttingStatusTable
         self._owns_engine = engine is None
         connect_args: Dict[str, Any] = {}
         if db_url.startswith("mysql"):
@@ -177,6 +194,7 @@ class DbStatusSource(StatusSourceProtocol):
 
         payload: Dict[str, Any] = {
             "label": label,
+            "source": "status_table",
             "ts": timestamp,
             "state": state_name,
             "run_mode": control_mode,
@@ -236,26 +254,22 @@ class DbStatusSource(StatusSourceProtocol):
         return payload
 
     def _fetch_status(self, session: Session) -> Optional[StatusTable]:
-        stmt = select(StatusTable).limit(1)
+        stmt = select(self._status_table).limit(1)
         result = session.execute(stmt)
         return result.scalar_one_or_none()
 
-    def _fetch_cutting(self, session: Session):
-        if CuttingStatusTable is None:
-            return None
-        stmt = select(CuttingStatusTable).limit(1)
+    def _fetch_cutting(self, session: Session) -> Optional[CuttingStatusTable]:
+        stmt = select(self._cutting_table).limit(1)
         result = session.execute(stmt)
         return result.scalar_one_or_none()
 
     def _ensure_default_row(self) -> None:
-        if StatusTable is None:
-            return
         try:
             with self._session_factory() as session:
                 row = self._fetch_status(session)
                 if row is not None:
                     return
-                seed = StatusTable(  # type: ignore[call-arg]
+                seed = self._status_table(  # type: ignore[call-arg]
                     id=1,
                     c_run_status=0,
                     c_alarm_status=0,
@@ -332,20 +346,17 @@ class DbStatusSource(StatusSourceProtocol):
             self._last_runner_alert_key = alert_key
 
     def build(self, state: ControllerState, timestamp: float, cycle: float) -> Dict[str, Any]:  # noqa: ARG002
-        cutting_row = None
         try:
             with self._session_factory() as session:
                 row = self._fetch_status(session)
-                if CuttingStatusTable is not None:
-                    cutting_row = self._fetch_cutting(session)
+                cutting_row = self._fetch_cutting(session)
         except SQLAlchemyError as exc:
             raise RuntimeError(f"Failed to query StatusTable: {exc}") from exc
         if row is None:
             self._ensure_default_row()
             with self._session_factory() as retry_session:
                 row = self._fetch_status(retry_session)
-                if CuttingStatusTable is not None:
-                    cutting_row = self._fetch_cutting(retry_session)
+                cutting_row = self._fetch_cutting(retry_session)
             if row is None:
                 raise RuntimeError("StatusTable currently has no records")
 
@@ -371,14 +382,11 @@ class DbStatusSource(StatusSourceProtocol):
 
 
 def read_cutting_payload(session_factory: sessionmaker) -> Dict[str, object]:
-    if CuttingStatusTable is None:
-        raise RuntimeError("CuttingStatusTable model unavailable; ensure database models are generated")
+    from app.db.models.MzPoliShineDB import CuttingStatusTable, StatusTable
 
     with session_factory() as session:
         cutting_row = session.execute(select(CuttingStatusTable).limit(1)).scalar_one_or_none()
-        status_row = None
-        if StatusTable is not None:
-            status_row = session.execute(select(StatusTable).limit(1)).scalar_one_or_none()
+        status_row = session.execute(select(StatusTable).limit(1)).scalar_one_or_none()
 
     if cutting_row is None:
         raise RuntimeError("CuttingStatusTable currently has no records")

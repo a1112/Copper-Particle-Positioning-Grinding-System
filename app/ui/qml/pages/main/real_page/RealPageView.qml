@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "../../../views/Manage" as Manage
 import "../../../views/ImageInfo" as Img
-import "../../../views/Log" as Log
 import "../../../views/Control" as Ctrl
 import "../../../views/Charts" as Charts
 import "../../../Api" as Api

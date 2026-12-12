@@ -50,7 +50,16 @@ class SettingsStore:
             return default_data
         return {}
 
-    def save_category(self, session: Session, category: str, payload: dict, updated_by: str | None = None) -> dict:
+    def save_category(
+        self,
+        session: Session,
+        category: str,
+        payload: dict,
+        updated_by: str | None = None,
+        *,
+        commit: bool = True,
+    ) -> dict:
+        """Save a category, optionally leaving the transaction to the caller."""
         row = session.execute(
             select(ParamSettings).where(ParamSettings.category == category)
         ).scalar_one_or_none()
@@ -60,19 +69,28 @@ class SettingsStore:
         else:
             row.payload = payload
             row.updated_by = updated_by
-        session.commit()
-        session.refresh(row)
+        if commit:
+            session.commit()
+            session.refresh(row)
         return row.payload or {}
 
     def export_yaml(self, session: Session, category: str) -> str:
         payload = self.fetch_category(session, category)
         return yaml.safe_dump(payload, allow_unicode=True, sort_keys=False)
 
-    def import_yaml(self, session: Session, category: str, yaml_text: str, updated_by: str | None = None) -> dict:
+    def import_yaml(
+        self,
+        session: Session,
+        category: str,
+        yaml_text: str,
+        updated_by: str | None = None,
+        *,
+        commit: bool = True,
+    ) -> dict:
         data = yaml.safe_load(yaml_text) or {}
         if not isinstance(data, dict):
             raise ValueError("Imported YAML必须是字典结构")
-        return self.save_category(session, category, data, updated_by=updated_by)
+        return self.save_category(session, category, data, updated_by=updated_by, commit=commit)
 
     # Internal helpers ------------------------------------------------------
 

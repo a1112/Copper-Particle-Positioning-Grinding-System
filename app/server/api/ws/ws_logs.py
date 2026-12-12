@@ -39,7 +39,8 @@ async def ws_logs(ws: WebSocket):
                     last_seen = None
                     idle_ticks = 0
             elif last_seen is None:
-                await ws.send_json({"type": "history", "items": buf_list})
+                for item in buf_list:
+                    await ws.send_json({"type": "append", "item": item})
                 last_seen = buf_list[-1]
                 idle_ticks = 0
             else:

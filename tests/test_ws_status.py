@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from typing import Any, Dict
 
 import pytest
@@ -8,7 +7,7 @@ from fastapi.testclient import TestClient
 
 
 @pytest.fixture()
-def ws_client(app_and_ws) -> TestClient:
+def ws_client(app_and_ws, monkeypatch) -> TestClient:
     app, ws_status = app_and_ws
 
     async def _dummy_status() -> Dict[str, Any]:
@@ -22,7 +21,7 @@ def ws_client(app_and_ws) -> TestClient:
         }
 
     # Inject the status function expected by ws handler
-    setattr(ws_status, "status_fn", _dummy_status)
+    monkeypatch.setattr(ws_status, "status_fn", _dummy_status)
 
     return TestClient(app)
 

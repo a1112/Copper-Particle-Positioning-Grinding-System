@@ -36,7 +36,7 @@ def main(argv: Optional[Iterable[str]] = None) -> None:
 
     task_writer = None
 
-    if getattr(args, "disable_db", False):
+    if args.disable_db:
         LOG.info("Simulated status mode selected; database polling disabled.")
     else:
         try:
@@ -58,6 +58,7 @@ def main(argv: Optional[Iterable[str]] = None) -> None:
                 status_source=status_source,
                 fallback_source=fallback_source,
                 task_writer=task_writer,
+                simulate_controls=args.disable_db,
             )
         )
     except KeyboardInterrupt:

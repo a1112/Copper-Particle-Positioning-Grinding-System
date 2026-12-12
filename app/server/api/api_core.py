@@ -1,8 +1,15 @@
 from fastapi import FastAPI, APIRouter
 
+from app.server.api.api.api_monitor import router as grinding_monitor_router
 from app.server.httpbridge.routes import bridge_router
 
 app = FastAPI(title="CopperSystem API")
+
+
+@app.get("/", include_in_schema=False)
+async def api_index() -> dict[str, str | None]:
+    return {"docs": app.docs_url, "openapi": app.openapi_url}
+
 
 image_router = APIRouter(tags=["images"])
 test_router = APIRouter(tags=["tests"])
@@ -21,6 +28,7 @@ data_router = APIRouter(tags=["data"])
 
 def include_router():
     app.include_router(bridge_router)
+    app.include_router(grinding_monitor_router)
     app.include_router(image_router)
     app.include_router(test_router)
     app.include_router(motion_router)

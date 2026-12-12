@@ -10,8 +10,8 @@ class StatusModel:
 
     state: str = "-"
     position: Dict[str, Any] = field(default_factory=dict)
-    spindle_rpm: float = 0.0
-    spindle_torque: float = 0.0
+    spindle_rpm: float | None = 0.0
+    spindle_torque: float | None = 0.0
     extras: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -30,7 +30,9 @@ class StatusModel:
         )
 
     @staticmethod
-    def _to_float(value: Any) -> float:
+    def _to_float(value: Any) -> float | None:
+        if value is None:
+            return None
         try:
             return float(value)
         except Exception:

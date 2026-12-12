@@ -93,7 +93,7 @@ RPC_TIMEOUT: float = _env_float("COPPER_RPC_TIMEOUT", 5.0)
 # Project paths and API server defaults shared by server modules.
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 CONFIGS_DIR: Path = PROJECT_ROOT / "configs"
-CALIBRATION_DIR: Path = CONFIGS_DIR / "calibration"
+CALIBRATION_DIR: Path = Path(_env_text("COPPER_CALIBRATION_DIR") or CONFIGS_DIR / "calibration")
 TEMPLATE_DIR: Path = CONFIGS_DIR / "template"
 CALIBRATION_STATE_PATH: Path = CALIBRATION_DIR / "calibration.json"
 CALIBRATION_TEMPLATE_ANNOTATION: Path = TEMPLATE_DIR / "src_IMG_Color.xml"
@@ -227,6 +227,8 @@ LOG_LEVEL: str = _env_text("COPPER_LOG_LEVEL", "debug" if DEBUG else "info") or 
 HTTP_BRIDGE_BASE: str = _env_text("COPPER_HTTP_BRIDGE_BASE", f"http://{APP_HOST}:{APP_PORT}/bridge") or f"http://{APP_HOST}:{APP_PORT}/bridge"
 HTTP_CONTROL_ENDPOINT: str = _env_text("COPPER_HTTP_CONTROL", "http://127.0.0.1:9001/control") or "http://127.0.0.1:9001/control"
 HTTP_TIMEOUT: float = _env_float("COPPER_HTTP_TIMEOUT", RPC_TIMEOUT)
+HTTP_STATUS_TIMEOUT: float = _env_float("COPPER_HTTP_STATUS_TIMEOUT", 5.0)
+MONITOR_READ_TOKEN: Optional[str] = _env_text("COPPER_MONITOR_READ_TOKEN")
 
 # Legacy attribute aliases expected by server modules.
 testFolder: Path = TEST_DATA_DIR

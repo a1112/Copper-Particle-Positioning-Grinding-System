@@ -4,10 +4,10 @@ from app.server.httpbridge.store import HttpDataStore
 
 
 def test_http_data_store_roundtrip() -> None:
-    store = HttpDataStore(log_capacity=2)
+    store = HttpDataStore(log_capacity=2, clock=lambda: 0.0)
     payload = {"state": "RUNNING"}
     store.update_status(payload)
-    assert store.get_status() == payload
+    assert store.get_status() == {**payload, "telemetry_status": "fresh", "telemetry_age_seconds": 0.0}
 
     cutting = {"torque": 1.2}
     store.update_cutting(cutting)

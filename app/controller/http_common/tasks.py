@@ -20,12 +20,6 @@ from app.common.task_actions import (
     normalise_action,
 )
 
-try:
-    from app.db.models.MzPoliShineDB import HardwareTaskQueue, RecordTable
-except Exception:  # pragma: no cover - optional dependency path
-    HardwareTaskQueue = None  # type: ignore[assignment]
-    RecordTable = None  # type: ignore[assignment]
-
 LOG = logging.getLogger("controller.http.tasks")
 
 
@@ -39,12 +33,9 @@ class TaskQueueWriter:
     ACTION_META: Dict[str, tuple[str, int]] = TASK_ACTION_META
 
     def __init__(self, session_factory: sessionmaker, *, engine: Optional[Engine] = None, owns_engine: bool = False) -> None:
-        if HardwareTaskQueue is None:
-            raise RuntimeError("HardwareTaskQueue model unavailable; cannot enqueue tasks.")
         self._session_factory = session_factory
         self._engine = engine
         self._owns_engine = owns_engine
-        self._metadata = MetaData()
         self._hardware_table: Optional[Table] = None
 
     @classmethod
@@ -58,14 +49,11 @@ class TaskQueueWriter:
         session_factory = sessionmaker(bind=engine, future=True, expire_on_commit=False)
         return cls(session_factory, engine=engine, owns_engine=True)
 
-    def _ensure_hardware_table(self, session: Session) -> Optional[Table]:
-        if self._hardware_table is not None:
-            return self._hardware_table
-        try:
-            self._hardware_table = Table("hardware_task_queue", self._metadata, autoload_with=session.bind)
-        except SQLAlchemyError as exc:
-            LOG.error("Unable to reflect hardware_task_queue: %s", exc)
-            self._hardware_table = None
+    def _ensure_hardware_table(self, session: Session) -> Table:
+        if self._hardware_table is None:
+            self._hardware_table = Table(
+                "hardware_task_queue", MetaData(), autoload_with=session.get_bind()
+            )
         return self._hardware_table
 
     @classmethod
@@ -87,11 +75,12 @@ class TaskQueueWriter:
     def _resolve_record_id(self, session: Session, explicit: Optional[int]) -> Optional[int]:
         if explicit is not None:
             return explicit
-        if RecordTable is None:
-            return None
+        from app.db.models.MzPoliShineDB import RecordTable
+
+        record_id = RecordTable.id
         try:
             latest = session.execute(
-                select(RecordTable.id).order_by(RecordTable.id.desc()).limit(1)  # type: ignore[arg-type]
+                select(record_id).order_by(record_id.desc()).limit(1)  # type: ignore[arg-type]
             ).scalar_one_or_none()
         except SQLAlchemyError:
             return None
@@ -110,9 +99,8 @@ class TaskQueueWriter:
         task_type_override: Optional[int] = None,
         workpiece_id: Optional[int] = None,
         record_id: Optional[int] = None,
-    ) -> None:
-        if HardwareTaskQueue is None:
-            raise RuntimeError("HardwareTaskQueue model unavailable; cannot enqueue tasks.")
+    ) -> int:
+        """Commit a pending hardware task and return its primary key."""
         params = dict(params or {})
         normalized = self._normalise_action(action)
         name_default, type_default = self._action_meta(normalized)
@@ -131,8 +119,6 @@ class TaskQueueWriter:
 
         with self._session_factory() as session:
             table = self._ensure_hardware_table(session)
-            if table is None:
-                return
             resolved_record_id = self._resolve_record_id(session, record_id)
             if resolved_record_id is not None:
                 payload_params.setdefault("record_id", resolved_record_id)
@@ -166,6 +152,8 @@ class TaskQueueWriter:
 
             if resolved_record_id is not None:
                 _assign("record_id", resolved_record_id)
+            if workpiece_id is not None:
+                _assign("workpiece_id", workpiece_id)
             _assign("task_name", task_name)
             _assign("task_type", task_type)
             _assign("device_id", _coerce_device(device_id))
@@ -179,29 +167,17 @@ class TaskQueueWriter:
             if "created_time" in columns:
                 row["created_time"] = now
 
-            if not row:
-                LOG.warning("No valid columns to insert for hardware task; action=%s", action)
-                return
+            if not {"task_type", "device_id", "task_params", "status"}.issubset(row):
+                raise RuntimeError("Hardware task queue is missing required columns")
+            result = session.execute(table.insert().values(**row))
+            primary_key = result.inserted_primary_key
+            if len(primary_key) != 1 or type(primary_key[0]) is not int or primary_key[0] <= 0:
+                raise RuntimeError("Hardware task insert did not return a task ID")
+            task_id = primary_key[0]
+            session.commit()
 
-            try:
-                result = session.execute(table.insert().values(**row))
-                session.commit()
-                inserted_id = None
-                if result and hasattr(result, "inserted_primary_key"):
-                    pk = result.inserted_primary_key
-                    if pk:
-                        inserted_id = pk[0]
-                LOG.info(
-                    "Enqueued hardware task action=%s name=%s type=%s device=%s record=%s id=%s",
-                    action,
-                    task_name,
-                    task_type,
-                    device_id,
-                    resolved_record_id,
-                    inserted_id,
-                )
-            except SQLAlchemyError as exc:
-                LOG.error("Failed to enqueue hardware task action=%s: %s", action, exc)
+        LOG.info("Enqueued hardware task action=%s device=%s id=%s", action, device_id, task_id)
+        return task_id
 
     def enqueue(
         self,

@@ -35,17 +35,12 @@ async def ping() -> Dict[str, Any]:
 
 
 @bridge_router.post("/status")
-async def push_status(payload: Any = Body(...), store: HttpDataStore = Depends(_require_store)) -> Dict[str, Any]:
-    if not isinstance(payload, dict):
-        try:
-            payload = dict(payload or {})
-        except Exception:
-            payload = {"value": payload}
-    store.update_status(payload or {})
+async def push_status(payload: Dict[str, Any] = Body(...), store: HttpDataStore = Depends(_require_store)) -> Dict[str, Any]:
     try:
-        log.debug("Bridge status updated (keys=%s)", list(payload or {}).keys())
-    except Exception:
-        log.debug("Bridge status updated (type=%s)", type(payload).__name__)
+        store.update_status(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    log.debug("Bridge status updated (keys=%s)", list(payload))
     return {"ok": True}
 
 

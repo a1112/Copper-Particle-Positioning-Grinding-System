@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 
-import yaml
-
 from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -54,8 +52,9 @@ def update_parameter_category(
     session: Session = Depends(get_db_session),
 ) -> dict:
     _ensure_category(category)
-    _store.save_category(session, category, payload)
-    _enqueue_param_update_task(session, category)
+    with session.begin():
+        _store.save_category(session, category, payload, commit=False)
+        _stage_param_update_task(session, category)
     if _is_auto_category(category):
         updated = _auto_loader.build_category(session, category) or {}
     else:
@@ -74,16 +73,11 @@ def import_parameter_category(
     if not isinstance(content, str):
         raise HTTPException(status_code=400, detail="content \u5fc5\u987b\u4e3a\u5b57\u7b26\u4e32\u683c\u5f0f (YAML)")
     try:
-        if _is_auto_category(category):
-            data = yaml.safe_load(content) or {}
-            if not isinstance(data, dict):
-                raise ValueError("导入的配置必须是字典结构")
-            _store.save_category(session, category, data)
-        else:
-            _store.import_yaml(session, category, content)
+        with session.begin():
+            _store.import_yaml(session, category, content, commit=False)
+            _stage_param_update_task(session, category)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _enqueue_param_update_task(session, category)
     payload = _auto_loader.build_category(session, category) if _is_auto_category(category) else _store.fetch_category(session, category)
     return {"category": category, "payload": payload or {}}
 
@@ -144,7 +138,7 @@ def _ensure_category(category: str) -> None:
         raise HTTPException(status_code=404, detail=f"\u672a\u77e5\u53c2\u6570\u7c7b\u522b: {category}")
 
 
-def _enqueue_param_update_task(session: Session, category: str) -> HardwareTaskQueue:
+def _stage_param_update_task(session: Session, category: str) -> None:
     """Record a parameter update so downstream hardware can pick up changes."""
     action_key = PARAM_UPDATE_ACTION
     task = HardwareTaskQueue(
@@ -164,9 +158,6 @@ def _enqueue_param_update_task(session: Session, category: str) -> HardwareTaskQ
         created_by="api.settings",
     )
     session.add(task)
-    session.commit()
-    session.refresh(task)
-    return task
 
 
 def _is_auto_category(category: str) -> bool:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.common.tasks import TaskStatus
@@ -10,11 +9,8 @@ from app.controller.http_common import ControllerState, DbStatusSource, TaskQueu
 from app.db.models import MzPoliShineDB
 
 
-def test_production_status_source_build(tmp_path):
-    db_path = tmp_path / "status.db"
-    engine = create_engine(f"sqlite:///{db_path}", future=True)
-    MzPoliShineDB.Base.metadata.create_all(engine)
-
+def test_production_status_source_build(sqlite_engine):
+    engine = sqlite_engine
     with Session(engine) as session:
         record = MzPoliShineDB.StatusTable(
             id=1,
@@ -27,31 +23,30 @@ def test_production_status_source_build(tmp_path):
             s_point_motion_speed=320,
             s_temperature=Decimal("45.5"),
             s_tool_diameter=Decimal("80.0"),
-            p_work_position="100.5, 52.2, -0.7",
+            p_relative_position="100.5, 52.2, -0.7",
+            p_work_position="201.0, 93.1, -1.4",
         )
         session.add(record)
         session.commit()
 
     state = ControllerState(label="prod-test")
-    source = DbStatusSource(f"sqlite:///{db_path}", engine=engine)
+    source = DbStatusSource(str(engine.url), engine=engine)
 
     payload = source.build(state, timestamp=1234.5, cycle=0.0)
 
+    assert payload["source"] == "status_table"
     assert payload["state"] == "RUNNING"
     assert payload["run_mode"] == "REMOTE"
     assert payload["spindle_rpm"] == 1500
-    assert payload["position"]["x"] == 100.5
+    assert payload["position"] == {"x": 100.5, "y": 52.2, "z": -0.7, "theta": 0.0}
     assert payload["metrics"]["s_tool_diameter"] == 80.0
     assert state.run_mode == "REMOTE"
 
     source.close()
 
 
-def test_task_queue_writer_enqueue(tmp_path):
-    db_path = tmp_path / "queue.db"
-    engine = create_engine(f"sqlite:///{db_path}", future=True)
-    MzPoliShineDB.Base.metadata.create_all(engine)
-
+def test_task_queue_writer_enqueue(sqlite_engine):
+    engine = sqlite_engine
     writer = TaskQueueWriter(sessionmaker(bind=engine, future=True), engine=engine)
     writer.enqueue(task_type="POLISH_START", device_id="DEVICE-01", params={"action": "run.start"})
 
@@ -69,13 +64,10 @@ def test_task_queue_writer_enqueue(tmp_path):
     writer.close()
 
 
-def test_task_queue_writer_control_action(tmp_path):
-    db_path = tmp_path / "control.db"
-    engine = create_engine(f"sqlite:///{db_path}", future=True)
-    MzPoliShineDB.Base.metadata.create_all(engine)
-
+def test_task_queue_writer_control_action(sqlite_engine):
+    engine = sqlite_engine
     writer = TaskQueueWriter(sessionmaker(bind=engine, future=True), engine=engine)
-    writer.enqueue_control_action(
+    task_id = writer.enqueue_control_action(
         action="run.start",
         device_id="GRINDER-02",
         params={"speed": 120},
@@ -89,6 +81,7 @@ def test_task_queue_writer_control_action(tmp_path):
         rows = session.query(MzPoliShineDB.HardwareTaskQueue).all()
         assert len(rows) == 1
         entry = rows[0]
+        assert entry.id == task_id
         assert entry.task_name == "控制命令"
         assert entry.task_type == 42
         assert entry.workpiece_id == 5
@@ -99,5 +92,7 @@ def test_task_queue_writer_control_action(tmp_path):
         assert payload["action"] == "run.start"
         assert payload["params"]["speed"] == 120
         assert payload["action_key"] == "run.start"
+        assert payload["workpiece_id"] == 5
+        assert payload["record_id"] == 9
 
     writer.close()

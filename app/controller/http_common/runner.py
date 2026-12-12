@@ -15,7 +15,7 @@ from app.controller.httpbridge import HttpControllerService
 
 from .control import create_control_handler
 from .logger import HttpBridgeFileLogger
-from .state import ControllerState
+from .state import ControllerState, SimulatedControllerState
 from .status import DbStatusSource, SimulatedStatusSource, StatusSourceProtocol, read_cutting_payload
 from .tasks import TaskQueueWriter
 
@@ -95,10 +95,9 @@ def _flush_command_logs(
     state: ControllerState,
     file_logger: Optional[HttpBridgeFileLogger] = None,
 ) -> int:
-    if not state.command_log:
+    entries = state.take_command_logs()
+    if not entries:
         return 0
-    entries: List[Dict[str, object]] = list(state.command_log)
-    state.command_log.clear()
     ok = False
     try:
         ok = service.publish_logs(entries)
@@ -120,8 +119,14 @@ async def run_controller(
     task_runner: Optional[object] = None,
     file_logger: Optional[HttpBridgeFileLogger] = None,
     log_forwarder: Optional[object] = None,
+    simulate_controls: bool = False,
 ) -> None:
-    state = ControllerState(label=args.label)
+    state_type = SimulatedControllerState if simulate_controls else ControllerState
+    state = state_type(label=args.label)
+    session_factory = getattr(status_source, "session_factory", None)
+    if session_factory is None and not simulate_controls:
+        raise RuntimeError("Cutting telemetry requires a database session factory")
+
     control_host, control_port = _parse_control_endpoint(args.http_control)
     LOG.info(
         "Controller starting (label=%s interval=%.2fs log_every=%d base=%s control=%s)",
@@ -150,10 +155,6 @@ async def run_controller(
     service.start()
     LOG.info("Control listener ready at http://%s:%s/control", control_host, control_port)
 
-    session_factory = getattr(status_source, "session_factory", None)
-    if session_factory is None:
-        raise RuntimeError("Status source does not expose session_factory; cutting telemetry requires database access.")
-
     stop_event = asyncio.Event()
 
     def _signal_handler(*_: Any) -> None:
@@ -179,8 +180,15 @@ async def run_controller(
                 LOG.exception("Status build failed; using fallback source.")
                 status_payload = fallback_source.build(state, timestamp, cycle)
             try:
-                cutting_payload = read_cutting_payload(session_factory)
-            except Exception as exc:
+                if simulate_controls:
+                    cutting_payload = {
+                        "ts": timestamp,
+                        "spindle_rpm": status_payload["spindle_rpm"],
+                        "torque": status_payload["spindle_torque"],
+                    }
+                else:
+                    cutting_payload = read_cutting_payload(session_factory)
+            except Exception:
                 LOG.exception("Cutting payload build failed.")
                 raise
 
@@ -218,8 +226,7 @@ async def run_controller(
                 await asyncio.sleep(args.interval)
                 continue
 
-            if state.program_running:
-                state.advance_program()
+            state.advance_program()
             program_snapshot = state.program_snapshot()
             if program_snapshot is not None:
                 try:

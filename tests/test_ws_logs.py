@@ -1,43 +1,24 @@
 from __future__ import annotations
 
-import time
-from typing import Any, Dict
-
 from fastapi.testclient import TestClient
 
 
-def test_ws_logs_history_and_append(client: TestClient) -> None:
-    # Connect to logs websocket
+def test_ws_logs_history_and_append(client: TestClient, bridge_log_buffer) -> None:
+    assert client.post("/test/log", params={"msg": "obsolete endpoint"}).status_code == 404
+
     with client.websocket_connect("/ws/logs") as ws:
-        # First message must be a history snapshot
-        first = ws.receive_json()
-        assert isinstance(first, dict)
-        assert first.get("type") == "history"
-        assert isinstance(first.get("items"), list)
+        assert ws.receive_json() == {"type": "history", "items": []}
 
-        # Trigger a test log via HTTP and expect an append frame
-        uniq = f"pytest-log-{int(time.time())}"
-        resp = client.post("/test/log", params={"msg": uniq})
-        assert resp.status_code == 200
+        entries = [
+            {"level": "INFO", "name": "pytest", "msg": "first offline log", "ts": 1234},
+            {"level": "WARN", "name": "pytest", "msg": "second offline log", "ts": 1235},
+        ]
+        assert client.post("/bridge/logs", json=entries).status_code == 200
+        for entry in entries:
+            frame = ws.receive_json()
+            assert frame["type"] == "append"
+            item = frame["item"]
+            assert {key: item[key] for key in entry} == entry
+            assert isinstance(item["time"], str) and ":" in item["time"]
 
-        deadline = time.time() + 5.0
-        seen = False
-        while time.time() < deadline:
-            msg: Dict[str, Any] = ws.receive_json()
-            if msg.get("type") != "append":
-                continue
-            item = msg.get("item", {})
-            # Ignore heartbeat frames and unrelated logs
-            if item.get("name") == "app" and item.get("msg") == "heartbeat":
-                continue
-            if item.get("msg") == uniq:
-                seen = True
-                # Basic shape
-                assert item.get("level") in {"INFO", "WARN", "ERROR", "DEBUG"}
-                assert isinstance(item.get("ts"), (int, float))
-                # extra field: human time string
-                assert isinstance(item.get("time"), str) and ":" in item.get("time")
-                break
-
-        assert seen, "did not receive append for test log within timeout"
-
+    assert [entry["msg"] for entry in bridge_log_buffer] == [item["msg"] for item in entries]

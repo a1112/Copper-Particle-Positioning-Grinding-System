@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import UserDict
 
 import pytest
 
@@ -56,6 +57,10 @@ def test_serialize_fallback_non_mapping() -> None:
     raw = serialize_json(_Custom())
     # direct json loads to double-check no bytes corruption
     assert json.loads(raw.decode("utf-8")) == {"value": "<custom>"}
+    assert deserialize_json(serialize_json(UserDict(a=1))) == {"a": 1}
+    assert deserialize_json(serialize_json({"nested": _Custom()})) == {"nested": "<custom>"}
+    for payload in (None, "text", True, 1, 2.5, [1, "text"]):
+        assert deserialize_json(serialize_json(payload)) == payload
 
 
 def test_coerce_helpers() -> None:

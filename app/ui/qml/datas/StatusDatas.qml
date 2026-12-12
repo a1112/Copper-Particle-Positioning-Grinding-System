@@ -6,7 +6,7 @@ QtObject {
   id: root
   property int status: -1
   property bool connected: false
-  property int lastMsgTs: 0
+  property real lastMsgTs: 0
   property var lastMessage: ({})
   property var seriesA: []
   property var seriesB: []

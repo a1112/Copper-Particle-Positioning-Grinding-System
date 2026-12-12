@@ -1,28 +1,39 @@
 from __future__ import annotations
 
-import importlib
-import os
+import base64
 
 import pytest
-from sqlalchemy import delete, func, select
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import sessionmaker
 
+from app.controller.http_common import ControllerState, TaskQueueWriter
+from app.controller.http_common.control import create_control_handler
+from app.controller.http_common.state import SimulatedControllerState
 from app.server.api.ws.code_bus import bus
-from app.server.httpbridge.routes import set_store
+from app.server.business.http import HttpBusinessService
+from app.server.data import context
+from app.server.httpbridge import routes as bridge_routes
 from app.server.httpbridge.store import HttpDataStore
-from app.db import SessionLocal, init_db
-from app.db.models.param_settings import ParamSettings
+from app.db import SessionLocal
 from app.db.models.hardware_task_queue import HardwareTaskQueue
 from app.db.models.record_table import RecordTable
-from app.db.models.workpiece_table import WorkpieceTable
 from app.db.models.tool_record import ToolRecord
+from app.db.models.workpiece_table import WorkpieceTable
 from app.common.task_actions import PARAM_UPDATE_ACTION, friendly_action_name, friendly_action_type, normalise_action
 from app.common.tasks import TaskStatus
+
+
+_SAMPLE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQCJ0OAAGNAQUUYsiaAAAAAElFTkSuQmCC"
+)
 
 
 def test_root_docs_hint(client):
     r = client.get("/")
     assert r.status_code == 200
-    assert "/docs" in r.json().get("/docs", "") or "/docs" in r.text
+    assert r.json() == {"docs": "/docs", "openapi": "/openapi.json"}
+    assert client.get(r.json()["docs"]).status_code == 200
 
 
 def test_health(client):
@@ -51,23 +62,80 @@ def test_list_test_images(client):
     )
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("cv2") is None, reason="cv2 not installed in test environment"
+def test_preview_explicit_test_image(client, tmp_path, monkeypatch):
+    from app.server.api.api import api_test
+
+    (tmp_path / "chosen sample.png").write_bytes(_SAMPLE_PNG)
+    (tmp_path / "catalog-notes.txt").write_text("fixture notes")
+    (tmp_path / "directory.png").mkdir()
+    monkeypatch.setattr(api_test, "_TEST_IMAGE_DIR", tmp_path)
+
+    catalog = client.get("/test/images")
+    assert catalog.json() == {"files": ["chosen sample.png"]}
+    selected = client.get("/test/images/chosen%20sample.png")
+    assert selected.status_code == 200
+    assert selected.headers["content-type"] == "image/png"
+    assert selected.content == _SAMPLE_PNG
+    for name in ("unknown.png", "catalog-notes.txt", "directory.png"):
+        assert client.get(f"/test/images/{name}").status_code == 404
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="The server has no default test image contract"
 )
 def test_load_default_image(client):
     r = client.post("/test/load_default")
-    # When images exist, endpoint returns ok True
-    assert r.status_code in (200, 404)
-    if r.status_code == 200:
-        assert r.json().get("ok") is True
+    assert r.status_code == 200
+    assert r.json().get("ok") is True
 
 
-def test_motion_endpoints_noop_ok(client):
-    # Even without a concrete motion controller, endpoints should return ok
-    r1 = client.post("/motion/home")
-    r2 = client.post("/motion/set_work_origin")
-    assert r1.status_code == 200 and r1.json().get("ok") is True
-    assert r2.status_code == 200 and r2.json().get("ok") is True
+def test_current_image_preview(client, tmp_path, monkeypatch):
+    from app.server.api.api import api_image
+
+    (tmp_path / "src_IMG_Color.png").write_bytes(_SAMPLE_PNG)
+    monkeypatch.setattr(api_image, "IMAGE_BASE_DIR", tmp_path)
+    r = client.get("/image/test", params={"type": "color", "variant": "src"})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    assert r.content == _SAMPLE_PNG
+
+
+def test_motion_actions_from_control_route(client, sqlite_engine, controller_proxy, monkeypatch):
+    controller, control_client = controller_proxy
+    writer = TaskQueueWriter(sessionmaker(bind=sqlite_engine), engine=sqlite_engine)
+    monkeypatch.setattr(context, "_backend", HttpBusinessService(HttpDataStore(), control_client))
+    actions = {"motion.home": 6, "motion.set_work_origin": 7}
+
+    simulated_state = SimulatedControllerState(program_lines=[])
+    handler = create_control_handler(simulated_state, None, device_id="SIM-01")
+    controller.register_control_handler(lambda action, params: handler(action, params))
+    for action in actions:
+        response = client.post("/control", json={"action": action, "params": {}})
+        assert response.status_code == 500
+        payload = response.json()
+        assert payload["ok"] is False
+        assert payload["details"]["code"] == "unsupported_action"
+        assert payload["details"]["source"] == "http_sim"
+
+    queue_state = ControllerState(program_lines=[])
+    handler = create_control_handler(queue_state, writer, device_id="TEST-01")
+    task_ids = []
+    for action in actions:
+        response = client.post("/control", json={"action": action, "params": {}})
+        assert response.status_code == 200
+        assert response.json()["ok"] is True
+        details = response.json()["details"]
+        assert details["code"] == "queued" and details["source"] == "hardware_queue"
+        task_ids.append(details["task_id"])
+
+    with SessionLocal() as session:
+        rows = session.scalars(select(HardwareTaskQueue).order_by(HardwareTaskQueue.id)).all()
+        assert [row.id for row in rows] == task_ids
+        assert {row.task_params["action"]: row.task_type for row in rows} == actions
+        assert all(row.status == int(TaskStatus.PENDING) for row in rows)
+
+    for path in ("/motion/home", "/motion/set_work_origin"):
+        assert client.post(path).status_code == 404
 
 
 def test_config_settings_bundle(client):
@@ -79,9 +147,10 @@ def test_config_settings_bundle(client):
     assert {"general", "process", "algorithm"}.issubset(categories.keys())
     auto_categories = categories.get("by_auto", {})
     assert isinstance(auto_categories, dict)
-    assert "process_auto" in auto_categories
-    sample = auto_categories["process_auto"]
-    assert "groups" in sample
+    assert "process" in auto_categories
+    sample = auto_categories["process"]
+    assert sample["id"] == "process"
+    assert [group["id"] for group in sample["groups"]] == ["motion", "spindle"]
     algorithm = categories["algorithm"]
     assert "pre_process" in algorithm
     assert "defect" in algorithm
@@ -89,13 +158,6 @@ def test_config_settings_bundle(client):
 
 
 def test_settings_parameters_roundtrip(client):
-    init_db()
-    with SessionLocal() as session:
-        session.execute(delete(ParamSettings))
-        session.execute(delete(ToolRecord))
-        session.execute(delete(HardwareTaskQueue))
-        session.commit()
-
     r = client.get("/settings/parameters")
     assert r.status_code == 200
     payload = r.json()
@@ -103,13 +165,10 @@ def test_settings_parameters_roundtrip(client):
     assert {"general", "process", "algorithm"}.issubset(categories.keys())
     assert isinstance(categories.get("by_auto", {}), dict)
     auto_categories = categories.get("by_auto", {})
-    assert "process_auto" in auto_categories
-    sample_auto = auto_categories["process_auto"]
-    assert "groups" in sample_auto
-    assert isinstance(sample_auto.get("groups"), list)
-    assert sample_auto.get("values", {}).get("motion", {}).get("feed_speed") == 0.0
-    assert "placeholders" in categories["general"]
-    assert "placeholders" in categories["process"]
+    sample_auto = auto_categories["process"]
+    assert sample_auto["values"]["spindle"]["feedRate"] == 0.0
+    assert categories["general"]["camera"]["profile"] == "sim"
+    assert categories["process"]["motion"]["feed_speed"] == 0.0
     assert "pre_process" in categories["algorithm"]
 
     new_algorithm = {
@@ -178,12 +237,41 @@ def test_settings_parameters_roundtrip(client):
     assert r.status_code == 404
 
 
-def test_settings_tools_crud(client):
-    init_db()
-    with SessionLocal() as session:
-        session.execute(delete(ToolRecord))
-        session.commit()
+@pytest.mark.parametrize("operation", ["save", "import"])
+def test_settings_write_rolls_back_when_queue_rejects(app_and_ws, offline_db, sqlite_engine, operation):
+    with sqlite_engine.begin() as db:
+        db.execute(text("""
+            CREATE TRIGGER reject_param_task BEFORE INSERT ON hardware_task_queue
+            BEGIN
+                SELECT RAISE(ABORT, 'test queue unavailable');
+            END
+        """))
 
+    with TestClient(app_and_ws[0], raise_server_exceptions=False) as client:
+        path = "/settings/parameters/algorithm"
+        baseline = client.get(path).json()["payload"]
+        if operation == "save":
+            write = client.put
+            endpoint, payload = path, {"defect": {"normal_threshold": 0.5}}
+        else:
+            write = client.post
+            endpoint, payload = f"{path}/import", {"content": "defect:\n  normal_threshold: 0.5"}
+        assert write(endpoint, json=payload).status_code == 500
+        assert client.get(path).json()["payload"] == baseline
+
+        with sqlite_engine.begin() as db:
+            db.execute(text("DROP TRIGGER reject_param_task"))
+
+        assert write(endpoint, json=payload).status_code == 200
+        assert client.get(path).json()["payload"] == {"defect": {"normal_threshold": 0.5}}
+
+    with SessionLocal() as session:
+        task = session.scalars(select(HardwareTaskQueue)).one()
+        assert task.task_params["params"]["category"] == "algorithm"
+        assert task.status == int(TaskStatus.PENDING)
+
+
+def test_settings_tools_crud(client):
     r = client.get("/settings/tools")
     assert r.status_code == 200
     assert isinstance(r.json().get("tools"), list)
@@ -240,20 +328,18 @@ def test_settings_tools_crud(client):
 
 
 def test_tool_list_endpoint(client):
+    with SessionLocal.begin() as session:
+        session.add(ToolRecord(model="D40", diameter_mm=40, length_mm=120))
+
     r = client.get("/toolList")
     assert r.status_code == 200
-    data = r.json()
-    assert isinstance(data, list)
-    if data:
-        sample = data[0]
-        assert isinstance(sample, dict)
-        assert "model" in sample
-        assert "diameter_mm" in sample
+    [tool] = r.json()
+    assert (tool["model"], tool["diameter_mm"]) == ("D40", 40.0)
 
 
-def test_bridge_controller_program(client):
+def test_bridge_controller_program(client, monkeypatch):
     store = HttpDataStore()
-    set_store(store)
+    monkeypatch.setattr(bridge_routes, "_STORE", store)
 
     payload = {
         "program": ["%", "M30"],
@@ -272,14 +358,7 @@ def test_bridge_controller_program(client):
     client.post("/bridge/controller", json={"program": []})
 
 
-def test_capture_endpoint_creates_record(client):
-    init_db()
-    with SessionLocal() as session:
-        session.execute(delete(HardwareTaskQueue))
-        session.execute(delete(RecordTable))
-        session.execute(delete(WorkpieceTable))
-        session.commit()
-
+def test_capture_endpoint_creates_record(client, offline_db):
     r = client.post("/capture", json={"note": "pytest"})
     assert r.status_code == 200
     data = r.json()
@@ -287,6 +366,7 @@ def test_capture_endpoint_creates_record(client):
     record_id = data.get("record_id")
     assert isinstance(record_id, int) and record_id > 0
     assert data.get("record", {}).get("id") == record_id
+    assert (offline_db / str(record_id)).is_dir()
 
     with SessionLocal() as session:
         queue_count = session.execute(
@@ -298,13 +378,7 @@ def test_capture_endpoint_creates_record(client):
 
 
 def test_task_state_command_filter_by_record(client):
-    init_db()
     with SessionLocal() as session:
-        session.execute(delete(HardwareTaskQueue))
-        session.execute(delete(RecordTable))
-        session.execute(delete(WorkpieceTable))
-        session.commit()
-
         workpiece = WorkpieceTable(
             id=1,
             w_workpiece_id="WP-FILTER",
@@ -355,6 +429,9 @@ def test_task_state_command_filter_by_record(client):
     data = r.json()
     commands = data.get("command_list", [])
     assert len(commands) == 1
-    assert commands[0]["record_id"] == 1
+    assert (commands[0]["id"], commands[0]["record_id"]) == (1001, 1)
     assert data.get("command_record_id") == 1
+    other = client.get("/data/tasks/state?record_id=2")
+    assert other.status_code == 200
+    assert [task["id"] for task in other.json()["command_list"]] == [1002]
 

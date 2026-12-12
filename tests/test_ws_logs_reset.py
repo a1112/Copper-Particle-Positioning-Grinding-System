@@ -1,39 +1,31 @@
 from __future__ import annotations
 
-import time
-from typing import Any, Dict
-
+import pytest
 from fastapi.testclient import TestClient
 
 
-def test_ws_logs_history_on_buffer_reset(client: TestClient) -> None:
+def test_ws_logs_history_on_buffer_reset(client: TestClient, bridge_log_buffer) -> None:
+    assert client.post("/bridge/logs", json={"msg": "before buffer reset"}).status_code == 200
+
     with client.websocket_connect("/ws/logs") as ws:
-        first = ws.receive_json()
-        assert first.get("type") == "history"
-        prev_len = len(first.get("items", []))
+        initial = ws.receive_json()
+        assert initial["type"] == "history"
+        assert [entry["msg"] for entry in initial["items"]] == ["before buffer reset"]
 
-        # Produce a log and receive its append
-        uniq = f"reset-log-{int(time.time())}"
-        resp = client.post("/test/log", params={"msg": uniq})
-        assert resp.status_code == 200
-        deadline = time.time() + 3.0
-        while time.time() < deadline:
-            m: Dict[str, Any] = ws.receive_json()
-            if m.get("type") == "append" and m.get("item", {}).get("msg") == uniq:
-                break
+        bridge_log_buffer.clear()
+        assert ws.receive_json() == {"type": "history", "items": []}
 
-        # Clear buffer -> server should push a new history frame next loop
-        resp2 = client.post("/test/log/clear")
-        assert resp2.status_code == 200
+        assert client.post("/bridge/logs", json={"msg": "after buffer reset"}).status_code == 200
+        frame = ws.receive_json()
+        assert frame["type"] == "append"
+        assert frame["item"]["msg"] == "after buffer reset"
 
-        deadline2 = time.time() + 5.0
-        got_history = False
-        while time.time() < deadline2:
-            msg = ws.receive_json()
-            if msg.get("type") == "history":
-                got_history = True
-                # After clear, history can be empty or very small
-                assert isinstance(msg.get("items"), list)
-                break
-            # Ignore heartbeat/append while waiting
-        assert got_history, "did not receive history after buffer reset"
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="Server log clearing awaits a role and retention contract"
+)
+def test_ws_logs_clear_server_endpoint(client: TestClient, bridge_log_buffer) -> None:
+    assert client.post("/bridge/logs", json={"msg": "temporary log"}).status_code == 200
+    response = client.post("/test/log/clear")
+    assert response.status_code == 200
+    assert not bridge_log_buffer

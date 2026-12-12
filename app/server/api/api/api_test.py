@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 
 from fastapi import HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -15,6 +17,35 @@ from app.vision.task1.service import Task1RunError, Task1RunOptions
 from ..api_core import test_router as router
 
 _SETTINGS_STORE = SettingsStore()
+_TEST_IMAGE_DIR = Path(__file__).resolve().parents[4] / "TestData" / "images"
+_TEST_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+
+
+def _test_image_files() -> dict[str, Path]:
+    if not _TEST_IMAGE_DIR.is_dir():
+        return {}
+    return {
+        path.name: path
+        for path in _TEST_IMAGE_DIR.iterdir()
+        if path.suffix.lower() in _TEST_IMAGE_EXTENSIONS
+        and not path.is_symlink()
+        and path.is_file()
+    }
+
+
+@router.get("/test/images")
+def list_test_images() -> dict[str, list[str]]:
+    """List the bundled sample image files."""
+    return {"files": sorted(_test_image_files())}
+
+
+@router.get("/test/images/{filename}", response_class=FileResponse)
+def get_test_image(filename: str) -> FileResponse:
+    """Return one explicitly selected sample for read-only preview."""
+    path = _test_image_files().get(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Sample image not found")
+    return FileResponse(path)
 
 
 class Task1RunPayload(BaseModel):

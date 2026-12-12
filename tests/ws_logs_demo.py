@@ -4,9 +4,8 @@ import asyncio
 import json
 import os
 import sys
-import time
 import urllib.request
-from typing import Any
+from uuid import uuid4
 
 import websockets
 
@@ -18,39 +17,32 @@ PORT = int(os.getenv("COPPER_API_PORT", "16310"))
 async def main() -> int:
     url = f"ws://{HOST}:{PORT}/ws/logs"
     print(f"[demo] connecting {url}")
-    async with websockets.connect(url) as ws:
-        # Receive history
-        msg = await ws.recv()
-        try:
-            data = json.loads(msg)
-        except Exception:
-            print("[demo] non-JSON message:", msg)
-            data = {}
-        items = data.get("items", []) if isinstance(data, dict) else []
-        print(f"[demo] history items: {len(items)}")
+    async with websockets.connect(url, open_timeout=5) as ws:
+        history = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+        if history.get("type") != "history":
+            raise RuntimeError("Expected WebSocket log history on connection")
+        print(f"[demo] history items: {len(history['items'])}")
 
-        # Trigger 3 test logs via HTTP POST /test/log
+        async def receive_append(message: str) -> dict:
+            while True:
+                payload = json.loads(await ws.recv())
+                item = payload.get("item", {})
+                if payload.get("type") == "append" and item.get("msg") == message:
+                    return item
+
         for i in range(3):
-            m = f"demo-log-{i}-{int(time.time())}"
+            message = f"demo-log-{i}-{uuid4().hex}"
             req = urllib.request.Request(
-                url=f"http://{HOST}:{PORT}/test/log?msg={urllib.parse.quote(m)}",
+                url=f"http://{HOST}:{PORT}/bridge/logs",
+                data=json.dumps({"level": "INFO", "name": "ws-demo", "msg": message}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=5) as resp:
-                _ = resp.read()
-            print(f"[demo] sent test log: {m}")
-            # Read appended item
-            msg2 = await ws.recv()
-            try:
-                data2: Any = json.loads(msg2)
-            except Exception:
-                print("[demo] non-JSON append:", msg2)
-                continue
-            if isinstance(data2, dict) and data2.get("type") == "append":
-                item = data2.get("item", {})
-                print(f"[demo] append <- {item.get('level')} {item.get('name')}: {item.get('msg')}")
-            else:
-                print("[demo] recv:", data2)
+                if json.load(resp).get("ok") is not True:
+                    raise RuntimeError("Bridge did not accept the test log")
+            item = await asyncio.wait_for(receive_append(message), timeout=5)
+            print(f"[demo] append <- {item.get('level')} {item.get('name')}: {message}")
 
     return 0
 

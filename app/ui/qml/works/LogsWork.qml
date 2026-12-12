@@ -65,17 +65,4 @@ QtObject {
   function clearLocalLogs() {
     Datas.LogDatas.clear()
   }
-
-  function sendServerLog(msg) {
-    var logMessage = msg !== undefined ? msg : "UI log"
-    Api.ApiClient.post("/test/log?msg=" + encodeURIComponent(logMessage), {}, function(_) {}, function(status, message) {
-      console.log("send log err", status, message)
-    })
-  }
-
-  function clearServerLogs() {
-    Api.ApiClient.post("/test/log/clear", {}, function(_) {}, function(status, message) {
-      console.log("clear logs err", status, message)
-    })
-  }
 }

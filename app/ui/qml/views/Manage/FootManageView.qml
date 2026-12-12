@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "cores"
 import "../../cores" as Cores
-import "../Log" as LogViews
+import "../log" as LogViews
 import "../Charts" as ChartViews
 import "../Control" as ControlViews
 import "mix"
