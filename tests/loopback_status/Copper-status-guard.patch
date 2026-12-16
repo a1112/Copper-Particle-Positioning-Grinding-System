@@ -1,0 +1,93 @@
+--- a/app/ui/qml/js/Http.js
++++ b/app/ui/qml/js/Http.js
+@@ -30,15 +30,32 @@
+         var data
+         try { data = JSON.parse(xhr.responseText) } catch (e) {
+           if (path === '/status') {
+-            var error = '状态服务未返回有效的 JSON'
++            var error = /text\/html/i.test(xhr.getResponseHeader("Content-Type") || "")
++              ? qsTr("\u72b6\u6001\u670d\u52a1\u8fd4\u56de HTML\uff0c\u8bf7\u6838\u5bf9\u767b\u5f55\u72b6\u6001")
++              : qsTr("\u72b6\u6001\u670d\u52a1\u672a\u8fd4\u56de\u6709\u6548\u7684 JSON")
+             showError && showError(error)
+             onErr && onErr(-1, error)
+             return
+           }
+           data = {}
+         }
++        // StatusModel.to_dict() always includes state and a position object.
++        if (path === '/status' && (!data || data.error || data.detail ||
++            typeof data.state !== 'string' || !data.state.trim() || data.state.trim() === '-' ||
++            !data.position || typeof data.position !== 'object' || Array.isArray(data.position))) {
++          var invalid = qsTr("\u72b6\u6001 JSON \u683c\u5f0f\u65e0\u6548")
++          showError && showError(invalid)
++          onErr && onErr(-1, invalid)
++          return
++        }
+         onOk && onOk(data)
+       }else{
++        if (path === '/status') {
++          var failure = qsTr("\u72b6\u6001\u8bf7\u6c42\u5931\u8d25 HTTP %1").arg(xhr.status)
++          showError && showError(failure)
++          onErr && onErr(xhr.status, failure)
++          return
++        }
+         var msg = 'GET ' + path + ' 失败: ' + xhr.status + ' ' + xhr.responseText
+         showError && showError(msg)
+         onErr && onErr(xhr.status, xhr.responseText)
+--- a/app/ui/qml/menu/states/StatePageCore.qml
++++ b/app/ui/qml/menu/states/StatePageCore.qml
+@@ -7,6 +7,7 @@
+ Item {
+     id:root
+     property bool refreshing: false
++    property real failedSampleTs: -1
+     property bool resetting: false
+     property string actionMessage: ""
+     property int alarmResetLevel: 3
+@@ -29,6 +30,7 @@
+       refreshAlarms()
+       refreshing = true
+       Api.ApiClient.status(function(payload) {
++        failedSampleTs = -1
+         refreshing = false
+         try {
+           if (payload)
+@@ -40,6 +42,7 @@
+         }
+         refreshAlarms()
+       }, function(status, message) {
++        failedSampleTs = Datas.StatusDatas.lastMsgTs
+         refreshing = false
+                showAction(qsTr("刷新失败: %1").arg(message || status))
+         refreshAlarms()
+@@ -146,6 +149,8 @@
+     }
+ 
+     function statusPayload() {
++      if (failedSampleTs === Datas.StatusDatas.lastMsgTs)
++        return {}
+       var payload = Datas.StatusDatas.lastMessage
+       if (payload === undefined || payload === null)
+         payload = {}
+--- a/app/ui/qml/menu/states/StatePageInfo.qml
++++ b/app/ui/qml/menu/states/StatePageInfo.qml
+@@ -37,7 +37,7 @@
+     RowLayout {
+       spacing: 4
+       Label { text: qsTr("状态"); color: Cores.CoreStyle.muted; font.pixelSize: 12 }
+-      Label { text: Fmt.safeText(statePageCore.statusSnapshot.state, qsTr("待机")); color: statePageCore.statusColor(statePageCore.statusSnapshot.state); font.pixelSize: 18; font.bold: true }
++      Label { text: Fmt.safeText(statePageCore.statusSnapshot.state, qsTr("\u672a\u6838\u5b9e")); color: statePageCore.statusColor(statePageCore.statusSnapshot.state); font.pixelSize: 18; font.bold: true }
+     }
+ 
+     RowLayout {
+--- a/app/ui/qml/menu/states/AlarmPanel.qml
++++ b/app/ui/qml/menu/states/AlarmPanel.qml
+@@ -121,7 +121,7 @@
+ 
+           Label {
+             visible: statePageCore.alarmModel.length === 0
+-            text: qsTr("当前无报警，设备运行正常。")
++            text: qsTr("\u6682\u65e0\u62a5\u8b66\u8bb0\u5f55")
+             color: Cores.CoreStyle.muted
+             horizontalAlignment: Text.AlignHCenter
+             Layout.fillWidth: true
